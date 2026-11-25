@@ -1,19 +1,23 @@
 # Intensities comparator
 
-Compare experimental line intensities from a CSV file against calculated linestrengths from a Fortran `fort.36` output file, and print a comparison table with relative differences.
+Compare experimental line intensities from a CSV file against calculated linestrengths from a calculated file, and print a comparison table with relative differences.
 
 ## Overview
 
-Spectroscopic transition intensities are commonly produced by Fortran programs that write a large line list file (here `fort.36`) containing quantum numbers, transition frequencies, and calculated intensities. This tool matches each *experimental* spectral line to its corresponding *calculated* entry and reports how well the intensities agree.
+Spectroscopic transition intensities are commonly produced by calculation programs that write a line list containing quantum numbers, transition frequencies, and calculated intensities. This tool matches each *experimental* spectral line to its corresponding *calculated* entry and reports how well the intensities agree.
 
-The matching is driven by quantum-number labels in the experimental CSV (e.g. `P10e`, `R0e`) plus a transition-frequency check.
+Two calculation formats are supported (selected with `--calc_format`):
+
+- **`fort36`** (default) — DVR3D `fort.36`-like line lists for **triatomics**. Matching is driven by quantum-number labels in the experimental CSV (e.g. `P10e`, `R0e`) plus a transition-frequency and intensity check.
+- **`duo`** — [DUO](https://duo.oulu.fi) program output for **diatomics**. The DUO table already carries the vibrational band and branch of every line, so matching is driven by the vibrational band, the `P`/`R` line label and a transition-frequency check (no intensity filter is needed).
 
 ## Features
 
 - Pure Python 3 standard library for the core comparison — no external dependencies required for the default workflow.
 - Fast lookup over very large line lists (millions of lines) via an in-memory quantum-number index.
 - Branch (`P`/`R`) and symmetry (`e`/`f`) aware matching.
-- Hard frequency and intensity tolerances, so transitions that do not genuinely correspond to an experimental line are rejected rather than silently mis-matched.
+- Support for the DUO diatomic output format (`--calc_format duo`), matched by vibrational band, branch line and frequency.
+- Hard frequency (and, for `fort36`, intensity) tolerances, so transitions that do not genuinely correspond to an experimental line are rejected rather than silently mis-matched.
 - Prints a formatted comparison table and summary statistics.
 - **Optional per-transition precision labelling** (`--rel_weights`): each transition is labelled by the precision of its initial and final states (`HP (HP/HP)`, `LP (LP/LP)`, `Mixed (HP/LP)`, `Mixed (LP/HP)`), with per-label counts and per-label sd values added to the summary. This mode uses the read-only [`sdcalcs`](#the-sdcalcs-dependency) package and an experimental energy-level file.
 - Tested on N2O calculations.
@@ -29,9 +33,10 @@ python compare_intensities.py [options]
 | Option          | Default                     | Description |
 |-----------------|-----------------------------|-------------|
 | `--exp_file`    | `input/Intensities_exp.csv` | Path to the experimental CSV file |
-| `--calc_file`   | `input/fort.36`             | Path to the calculated line list (fort.36-like) |
-| `--freq_tol`    | `0.01`                      | Absolute frequency tolerance in cm⁻¹ |
-| `--int_tol`     | `0.5`                       | Relative intensity tolerance |
+| `--calc_file`   | `input/fort.36`             | Path to the calculated file |
+| `--calc_format` | `fort36`                    | Format of the calculated file: `fort36` (DVR3D, triatomics) or `duo` (DUO, diatomics). The experimental CSV layout and matching rule follow this choice |
+| `--freq_tol`    | `0.01`                      | Absolute frequency tolerance in cm⁻¹ (used by both formats) |
+| `--int_tol`     | `0.5`                       | Relative intensity tolerance. Hard filter for `fort36`; soft (warning-only) check for `duo` |
 | `--rel_weights` | *(off)*                     | Switch on the per-transition precision labelling (see [Precision labelling](#precision-labelling--rel_weights)) |
 | `--eps`         | `0.05`                      | State-energy tolerance (cm⁻¹) used to match a calculated state to an experimental level; only used with `--rel_weights` |
 | `--energy_file` | `input/EnergyLevels_100_n2o.txt` | Path to the experimental energy-level file with uncertainties; only used with `--rel_weights` |
@@ -61,14 +66,21 @@ python compare_intensities.py
      --energy_file input/EnergyLevels_100_n2o.txt \
      --eps 0.05
 
- # Also write the comparison table to a tab-separated file (Excel-friendly);
- # the precision column is included when --rel_weights is on
- python compare_intensities.py \
-     --exp_file input/Intensities_exp_5000.csv \
-     --calc_file input/fort.36.D2n \
-     --rel_weights \
-     --out_file table.tsv
- ```
+  # Also write the comparison table to a tab-separated file (Excel-friendly);
+  # the precision column is included when --rel_weights is on
+  python compare_intensities.py \
+      --exp_file input/Intensities_exp_5000.csv \
+      --calc_file input/fort.36.D2n \
+      --rel_weights \
+      --out_file table.tsv
+
+  # DUO diatomic format (CO example). The experimental CSV has columns
+  # Band, Line, f, S_exp and the calculated file is the DUO program output.
+  python compare_intensities.py \
+      --calc_format duo \
+      --exp_file input/Compilation_exp.csv \
+      --calc_file input/CO.cv5z.output
+  ```
 
 ## Input file formats
 
@@ -116,6 +128,40 @@ Example line:
 
 Files like `fort.36` are supported via `--calc_file`.
 
+### DUO format (`--calc_format duo`)
+
+When `--calc_format duo` is set, both input files use the DUO (diatomic) layout and the matching rule changes (see below).
+
+**Experimental CSV** — four columns `Band, Line, f, S_exp` (a header row is tolerated):
+
+```
+Band,Line,"f, 1/cm","S_exp, cm/mol"
+1–-0,P10,2103.2697,3.29E-19
+2--0,R14,4309.2540,1.64E-21
+```
+
+- **Band** — the vibrational band as `v_f--v_i` (e.g. `2--0`). En/em-dashes are accepted and normalised, so `2–-0` is treated the same as `2--0`.
+- **Line** — the branch + initial rotational quantum number, e.g. `R14` (R-branch from *Jᵢ* = 14) or `P10`.
+- **f** — transition frequency in cm⁻¹.
+- **S_exp** — experimental intensity in cm/mol.
+
+**Calculated file** — the DUO program output. The tool reads the intensity table that starts right after the line `Linestrength S(f<-i) [Debye**2], ... Intensities [cm/mol]` and ends before the first `done` line. Each data line has the form
+
+```
+  1.0  A"    <-  0.0  A'    R       3.845033 <-      0.000000      3.845033     3.30665943E-02   1.96503727E-07   9.12207979E-24 (  1   0  0     0.0     0.0 )<-(  1   0  0     0.0     0.0 )
+```
+
+i.e. `J_f Γ_f <- J_i Γ_i  Typ  Ei <- Ef  ν_if  S(f<-i)  A(if)  I(f<-i)` followed by two state groups `(State v λ σ ω)`. Only the following fields are used:
+
+| Field | Source | Meaning |
+|-------|--------|---------|
+| `J_i` | 3rd data column | initial rotational quantum number |
+| `Typ` | 5th data column | branch `R`/`P` |
+| `ν_if` | 8th data column | transition frequency (cm⁻¹) |
+| `I(f<-i)` | 11th data column | intensity (cm/mol) |
+| `v_f` | 2nd field of the 1st state group | final vibrational quantum number |
+| `v_i` | 2nd field of the 2nd state group | initial vibrational quantum number |
+
 ## Matching algorithm
 
 For each experimental CSV entry, the tool:
@@ -134,6 +180,16 @@ For each experimental CSV entry, the tool:
    ```
 
 Entries that fail either hard filter are reported as unmatched with a diagnostic warning, rather than silently matched to a wrong transition.
+
+### DUO matching rule
+
+For the `duo` format the rule is simpler: an experimental line `(Band, Line, f)` is matched to a calculated line when
+
+- `Band == v_f--v_i`,
+- `Line == Typ J_i`, and
+- `|f − ν_if| ≤ --freq_tol`.
+
+A **soft** intensity check is applied instead of a hard filter: because the band, branch line and frequency already identify a diatomic transition uniquely, a match is never rejected on intensity — but a warning is printed when `|I_calc − I_exp| / I_exp` exceeds `--int_tol`. As before, the relative intensity difference is reported as `Rel Diff (%) = (I_exp / I_calc − 1) × 100`, and unmatched lines are listed with a diagnostic warning. In this format the comparison table (and the `--out_file` TSV) gain a leading **`Band`** column (e.g. `2--0`). `--rel_weights` (precision labelling) is not applicable and is ignored.
 
 ### Tuning the tolerances
 
@@ -252,7 +308,7 @@ WARNING: 1 transition(s) could not be resolved to a pair of experimental levels
 
 Pass `--out_file <path>` to also write the comparison table to a file as **tab-separated values** (TSV): a header row followed by one tab-separated row per transition, mirroring the on-screen table. TSV is chosen because it pastes cleanly into Excel/Google Sheets/Numbers (the tab is auto-detected as the column separator).
 
-- Columns: `Label`, `Freq (exp)`, `Freq (calc)`, `Freq diff`, `Int (exp)`, `Int (calc)`, `Rel Diff (%)` — plus `Precision type (Initial/Final)` when `--rel_weights` is on.
+- Columns: `Label`, `Freq (exp)`, `Freq (calc)`, `Freq diff`, `Int (exp)`, `Int (calc)`, `Rel Diff (%)` — plus a leading `Band` column when `--calc_format duo` is set, and `Precision type (Initial/Final)` when `--rel_weights` is on.
 - Intensities are written in scientific notation (e.g. `1.130E-24`); frequencies and the relative difference use fixed-point decimals.
 - Transitions with no match (and an `inf` relative difference) are written with `N/A` in the affected cells.
 
@@ -281,5 +337,7 @@ input/
     Intensities_exp_*.csv   Experimental spectra (various line lists)
     fort.36.D2n, fort.36.D2nB   Calculated line lists
     EnergyLevels_100_n2o.txt    Experimental energy levels + uncertainties (--rel_weights)
+    Compilation_exp.csv     DUO-format experimental lines (Band, Line, f, S_exp)
+    CO.cv5z.output          DUO-format calculated output (diatomics, --calc_format duo)
 ../sd_calcs/                Read-only dependency for --rel_weights (sdcalcs package)
 ```
