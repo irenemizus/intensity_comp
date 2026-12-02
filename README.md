@@ -41,6 +41,7 @@ python compare_intensities.py [options]
 | `--eps`         | `0.05`                      | State-energy tolerance (cm⁻¹) used to match a calculated state to an experimental level; only used with `--rel_weights` |
 | `--energy_file` | `input/EnergyLevels_100_n2o.txt` | Path to the experimental energy-level file with uncertainties; only used with `--rel_weights` |
 | `--out_file`    | *(none)*                      | If given, also write the comparison table to this file as **tab-separated values** (with a header row) — a format that pastes directly into Excel/other spreadsheets |
+| `--sd_table`    | *(off)*                       | (DUO format only) Print an additional per-band table with `sd = √(Σ d² / N)` computed from the relative intensity differences (see [Per-band sd table](#per-band-sd-table--sd_table)) |
 | `-h`, `--help`  |                             | Show help and exit |
 
 ### Examples
@@ -74,13 +75,20 @@ python compare_intensities.py
       --rel_weights \
       --out_file table.tsv
 
-  # DUO diatomic format (CO example). The experimental CSV has columns
-  # Band, Line, f, S_exp and the calculated file is the DUO program output.
-  python compare_intensities.py \
-      --calc_format duo \
-      --exp_file input/Compilation_exp.csv \
-      --calc_file input/CO.cv5z.output
-  ```
+   # DUO diatomic format (CO example). The experimental CSV has columns
+   # Band, Line, f, S_exp and the calculated file is the DUO program output.
+   python compare_intensities.py \
+       --calc_format duo \
+       --exp_file input/Compilation_exp.csv \
+       --calc_file input/CO.cv5z.output
+
+   # DUO diatomic format, additionally printing the per-band sd table
+   python compare_intensities.py \
+       --calc_format duo \
+       --exp_file input/Compilation_exp.csv \
+       --calc_file input/CO.cv5z.output \
+       --sd_table
+   ```
 
 ## Input file formats
 
@@ -323,6 +331,32 @@ P2e	6371.618341	6371.619280	-0.000939	2.859E-25	2.870E-25	-0.3833	HP/NA
 ```
 
 Only the comparison table is written (not the summary/warnings), so the file is ready to paste into a spreadsheet.
+
+## Per-band sd table (`--sd_table`)
+
+With `--calc_format duo`, pass `--sd_table` to also print an additional table with the standard deviation of the relative intensity differences, computed separately for each vibrational band:
+
+```
+sd = √(Σ d² / N)
+```
+
+where `d` runs over the `Rel Diff (%)` values of the matched lines of that band and `N` is their count (lines without a valid relative difference — unmatched or `inf` — are excluded). Bands are listed in the order they first appear in the experimental CSV; band labels are normalised, so `0--0` and `0–-0` (en-dash) are treated as the same band. A band with no valid relative difference is printed with `Sd = N/A`.
+
+Example output (printed after the summary):
+
+```
+Per-band standard deviation (from the relative differences):
+Band               Sd
+0--0            16.75
+1--0             1.32
+2--0             1.10
+3--0             1.00
+4--0             7.80
+6--0            24.71
+7--0            37.12
+```
+
+`--sd_table` is only meaningful for the DUO format (bands exist only there); for `--calc_format fort36` it is ignored with a note.
 
 ## Requirements
 

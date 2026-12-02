@@ -23,9 +23,12 @@ Options:
     --eps         Tolerance (cm^-1) used to match a calculated state energy (from fort.36)
                    to an experimental level; only used with --rel_weights (default: 0.05)
     --energy_file Path to the experimental energy-level file with uncertainties, in the
-                   N2O layout 'v1 l v2 sym J E unc #lines'
-                   (default: input/EnergyLevels_100_n2o.txt); only used with --rel_weights
-"""
+                    N2O layout 'v1 l v2 sym J E unc #lines'
+                    (default: input/EnergyLevels_100_n2o.txt); only used with --rel_weights
+    --sd_table    (DUO format only) print an additional per-band table with
+                    sd = sqrt(sum(d^2) / N) computed from the relative intensity
+                    differences, in the form 'Band Sd'
+ """
 import bisect
 import csv
 import math
@@ -675,6 +678,36 @@ def write_table_file(results, show_prec, output_file, show_band=False):
         f.write('\n'.join(lines) + '\n')
 
 
+def print_band_sd_table(results):
+    """
+    Print an additional per-band table with sd = sqrt(sum(d^2) / N) of the relative
+    intensity differences (row[5]) for the DUO format, in the form:
+
+        Band Sd
+        0--0 52.13
+    """
+    per_band = {}
+    for row in results:
+        band = row[7]
+        if band is None:
+            continue
+        # Group by the normalised band so that e.g. '0--0' and '0\u2013-0' (en-dash)
+        # are treated as the same band, as they are by the matching rule.
+        parsed = parse_band(band)
+        key = f'{parsed[0]}--{parsed[1]}' if parsed is not None else _normalize_dash(band.strip())
+        per_band.setdefault(key, []).append(row[5])
+
+    print("\nPer-band standard deviation (from the relative differences):")
+    print(f"{'Band':<10} {'Sd':>10}")
+    for band, rels in per_band.items():
+        valid = [d for d in rels if d is not None and d != float('inf')]
+        if valid:
+            sd = math.sqrt(sum(d * d for d in valid) / len(valid))
+            print(f"{band:<10} {sd:>10.2f}")
+        else:
+            print(f"{band:<10} {'N/A':>10}")
+
+
 def main():
     parser = argparse.ArgumentParser(description='Compare experimental and calculated intensities')
     parser.add_argument('--exp_file', type=str, default='input/Intensities_exp.csv',
@@ -707,6 +740,10 @@ def main():
                         help='if given, write the comparison table to this file as '
                              'tab-separated values (with a header row), which can be pasted '
                              'directly into a spreadsheet such as Excel')
+    parser.add_argument('--sd_table', action='store_true',
+                        help='(DUO format only) print an additional per-band table with '
+                             'sd = sqrt(sum(d^2) / N) computed from the relative intensity '
+                             'differences, in the form \'Band Sd\'')
     args = parser.parse_args()
 
     csv_file = args.exp_file
@@ -718,6 +755,8 @@ def main():
             print("Note: --rel_weights is not applicable for the DUO format and is ignored.")
         show_prec = False
         show_band = True
+        if args.sd_table:
+            print("Per-band sd table: ON")
 
         print(f"Reading experimental CSV (DUO format): {csv_file}")
         exp_data = parse_duo_exp(csv_file)
@@ -733,6 +772,8 @@ def main():
         print("\nCreating comparison table...")
         results = create_duo_comparison_table(exp_data, duo_index, args.freq_tol, args.int_tol)
     else:
+        if args.sd_table:
+            print("Note: --sd_table is not applicable for the fort36 format and is ignored.")
         show_prec = args.rel_weights
         show_band = False
 
@@ -801,6 +842,10 @@ def main():
                 _print_label_stats(lbl, [r for r in results if r[6] == lbl])
             unres = [r for r in results if r[6] is not None and r[6].startswith('Unresolved')]
             _print_label_stats('Unresolved', unres)
+
+    # Additional per-band sd table (DUO format only, requested via --sd_table)
+    if args.calc_format == 'duo' and args.sd_table:
+        print_band_sd_table(results)
 
     # Warnings for transitions that matched fort.36 but could not be resolved to a
     # pair of experimental levels within the state-energy tolerance.
